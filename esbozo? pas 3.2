@@ -1,0 +1,246 @@
+import matplotlib
+matplotlib.use('TkAgg')
+import matplotlib.pyplot as plt 
+import numpy as np  
+from mpl_toolkits.mplot3d import Axes3D
+
+# Ctes 
+GM   = 3.99e14       # paràmetre gravitacional de la Terra (m³/s²)
+R    = 6.378e6       # radi de la Terra (m)
+g0   = 9.81          # gravetat superficial (m/s²)
+omega = 7.27e-5      # velocitat angular de la Terra 
+g= 9.81 #m/s^2
+
+# parametres del coet 
+m0   = 100.0         # massa inicial (kg)
+mp   = 10.0          # massa de la càrrega (payload) (kg)
+T    = 1500.0        # thrust (N)
+Isp  = 100.0         # specific impulse (s)
+Cd   = 0.5           # drag coefficient
+Aref = 0.1           # reference area (m²)
+
+
+#Timestep and final time of the simulation
+tfinal= 500.0; dt=0.1
+
+
+#Initialize vectors
+time=np.arange(0.0,tfinal,dt)
+N= time.size
+xx=np.zeros(N); vx=np.zeros(N)
+
+#posicio
+x = np.zeros(N);  y = np.zeros(N);  z = np.zeros(N)
+# Velocitat
+vx = np.zeros(N); vy = np.zeros(N); vz = np.zeros(N)
+# massa
+m = np.zeros(N)
+#drag
+drag_mag = np.zeros(N)
+
+
+#initial conditions:
+x[0]  = 0.0;  y[0]  = 0.0;  z[0]  = 0.0
+vx[0] = 0.0; vy[0]  = 0.0; vz[0]  = 0.0   # llançament vertical
+m[0]  = m0
+
+
+# atmosfera estàndard internacional 
+rho0  = 1.225    # kg/m³ densitat a nivell del mar
+H     = 8500.0   # m, alçada d'escala
+T0    = 288.15   # K temperatura a nivell del mar
+L     = 0.0065   # K/m gradient tèrmic 
+R_air = 287.05   # J/(kg·K) cte del gas per aire
+
+def density_at_altitude(z):
+    """Densitat de l'aire (kg/m³) a altitud z (m) — model ISA."""
+    z_km = z / 1000.0
+
+    if z_km < 11:                         # Troposfera
+        T   = T0 - L * z
+        p   = 101325 * (T / T0) ** (g0 / (L * R_air))
+        rho = p / (R_air * T)
+
+    elif z_km < 20:                       # Estratosfera baixa
+        T    = 216.65
+        p_11 = 22632.1
+        h    = z - 11000
+        p    = p_11 * np.exp(-g0 * h / (R_air * T))
+        rho  = p / (R_air * T)
+
+    elif z_km < 32:                       # Estratosfera alta
+        T     = 216.65 + 0.001 * (z - 20000)
+        p_20  = 5474.89
+        h     = z - 20000
+        T_avg = (216.65 + T) / 2
+        p     = p_20 * np.exp(-g0 * h / (R_air * T_avg))
+        rho   = p / (R_air * T)
+
+    elif z_km < 47:                       # Mesosfera baixa
+        T     = 228.65 + 0.0028 * (z - 32000)
+        p_32  = 868.02
+        h     = z - 32000
+        T_avg = (228.65 + T) / 2
+        p     = p_32 * np.exp(-g0 * h / (R_air * T_avg))
+        rho   = p / (R_air * T)
+
+    elif z_km < 51:                       # Mesosfera alta
+        T    = 270.65
+        p_47 = 110.91
+        h    = z - 47000
+        p    = p_47 * np.exp(-g0 * h / (R_air * T))
+        rho  = p / (R_air * T)
+
+    elif z_km < 71:                       # Termosfera baixa
+        T     = 270.65 + 0.0028 * (z - 51000)
+        p_51  = 66.939
+        h     = z - 51000
+        T_avg = (270.65 + T) / 2
+        p     = p_51 * np.exp(-g0 * h / (R_air * T_avg))
+        rho   = p / (R_air * T)
+
+    elif z_km < 85:                       # Termosfera alta
+        T     = 270.65 + 0.002 * (z - 71000)
+        p_71  = 3.9564
+        h     = z - 71000
+        T_avg = (270.65 + T) / 2
+        p     = p_71 * np.exp(-g0 * h / (R_air * T_avg))
+        rho   = p / (R_air * T)
+
+    else:                                 # Sobre 85 km
+        rho = 1.5e-5 * np.exp(-(z - 85000) / 6000)
+
+    return max(rho, 1e-20)               # evita densitat zero exacte
+
+print(f"Massa inicial: {m0} kg")
+print(f"Massa propellant: {m0 - mp} kg")
+print(f"Numer of steps: {N}")
+
+
+i = 1
+while i < N and z[i-1] >= 0.0:
+    # altura i vel actuals  
+    z_now  = z[i-1]
+    vz_now = vz[i-1]
+    vx_now = vx[i-1]
+    vy_now = vy[i-1]
+    m_now  = m[i-1]
+
+    # gravity
+    g_now = GM / (R + z_now)**2      
+    az_grav = -g_now
+
+    if m_now > mp:   #  per si queda combustible
+        thrust_on = True
+        mdot= -T / (g0 * Isp) # si negatiu: perd massa
+        az_thrust = T / m_now       
+    else:
+        thrust_on = False
+        mdot      = 0.0
+        az_thrust = 0.0
+
+    #coriolis
+    #latitud Barcelona
+    lat = 41.0 * np.pi / 180.0   # radiants
+    # vector omega correcte
+    omega_vec = np.array([0.0, omega * np.cos(lat), omega * np.sin(lat)])
+    v_vec     = np.array([vx_now, vy_now, vz_now])
+    a_cor = -2 * np.cross(omega_vec, v_vec)  # np.cross fa el det auto
+
+    ax_cor = a_cor[0]
+    ay_cor = a_cor[1]
+    az_cor = a_cor[2]
+
+    #drag
+    rho   = density_at_altitude(z_now)
+    speed = np.sqrt(vx_now**2 + vy_now**2 + vz_now**2)
+    drag_factor = 0.5 * Cd * Aref * rho * speed / m_now
+    ax_drag = -drag_factor * vx_now
+    ay_drag = -drag_factor * vy_now
+    az_drag = -drag_factor * vz_now
+    ax_total = ax_drag + ax_cor
+    ay_total = ay_drag + ay_cor
+    az_total = az_grav + az_thrust + az_drag + az_cor
+    drag_mag[i] = 0.5 * Cd * Aref * rho * speed**2
+
+    
+    #vel 
+    vx[i] = vx_now + ax_total * dt
+    vy[i] = vy_now + ay_total * dt
+    vz[i] = vz_now + az_total * dt
+
+    #posicio 
+    x[i] = x[i-1] + vx[i] * dt
+    y[i] = y[i-1] + vy[i] * dt
+    z[i] = z[i-1] + vz[i] * dt
+
+    #massa per no baixar de mp
+    m[i] = m_now + mdot * dt
+    m[i] = max(m[i], mp)
+
+    i += 1
+
+imax = i - 1  
+print(f"Temps de vol: {time[imax]:.1f} s")
+print(f"Alçada màxima: {max(z[:imax]):.1f} m")
+
+
+
+
+speed_total = np.sqrt(vx[:imax]**2 + vy[:imax]**2 + vz[:imax]**2)
+
+plt.figure(1)
+plt.plot(time[:imax], z[:imax]/1000, 'b')
+plt.xlabel('Temps (s)', fontsize=14)
+plt.ylabel('Altitud (km)', fontsize=14)
+plt.title('Altitud vs temps')
+plt.grid(True)
+
+altituds = np.linspace(0, 100000, 1000)   # 0 a 100 km
+densitats = [density_at_altitude(alt) for alt in altituds]
+
+
+plt.figure(2)
+plt.plot(x[:imax], y[:imax], 'r')
+plt.xlabel('x (m)', fontsize=14)
+plt.ylabel('y (m)', fontsize=14)
+plt.title('Projecció horitzontal (y vs x)')
+plt.grid(True)
+print(f"Rang x: {x[imax]:.4f} m")
+print(f"Rang y: {y[imax]:.4f} m")
+
+plt.figure(3)
+plt.plot(time[:imax], speed_total, 'g')
+plt.xlabel('Temps (s)', fontsize=14)
+plt.ylabel('Velocitat (m/s)', fontsize=14)
+plt.title('Velocitat vs temps')
+plt.grid(True)
+
+plt.figure(4)
+plt.plot(time[:imax], drag_mag[:imax], 'k')
+plt.xlabel('Temps (s)', fontsize=14)
+plt.ylabel('Drag (N)', fontsize=14)
+plt.title('Drag vs temps')
+plt.grid(True)
+
+plt.figure(5)
+altituds = np.linspace(0, 100000, 1000)
+densitats = [density_at_altitude(alt) for alt in altituds]
+plt.semilogy(altituds/1000, densitats, 'b')
+plt.xlabel('Altitud (km)', fontsize=14)
+plt.ylabel('Densitat (kg/m³)', fontsize=14)
+plt.title('Atmosfera ISA')
+plt.grid(True)
+
+fig = plt.figure(6)
+ax3d = fig.add_subplot(111, projection='3d')
+ax3d.plot(x[:imax], y[:imax], z[:imax]/1000, 'b')
+ax3d.set_xlabel('x (m)', fontsize=12)
+ax3d.set_ylabel('y (m)', fontsize=12)
+ax3d.set_zlabel('Altitud (km)', fontsize=12)
+ax3d.set_title('Trajectòria 3D', fontsize=14)
+
+plt.show() 
+
+print(f"Desviació x: {x[imax]:.4f} m")
+print(f"Desviació y: {y[imax]:.4f} m")
